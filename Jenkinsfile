@@ -78,8 +78,8 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    docker build -t "$IMAGE_TAG" .
-                    docker images "$IMAGE_TAG"
+                    sudo docker build -t "$IMAGE_TAG" .
+                    sudo docker images "$IMAGE_TAG"
                 '''
             }
         }
@@ -92,13 +92,13 @@ pipeline {
                     CONTAINER_NAME="network-monitor-ci-${BUILD_NUMBER}"
 
                     cleanup() {
-                        docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+                        sudo docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
                     }
 
                     cleanup
                     trap cleanup EXIT
 
-                    docker run -d \
+                    sudo docker run -d \
                         --name "$CONTAINER_NAME" \
                         -p 127.0.0.1:18081:8080 \
                         "$IMAGE_TAG"
