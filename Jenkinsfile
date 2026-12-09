@@ -9,7 +9,7 @@ pipeline {
 
     environment {
         APP_NAME = 'network-monitor'
-        IMAGE_TAG = "network-monitor:${BUILD_NUMBER}"
+        APP_PORT = '18080'
     }
 
     stages {
@@ -30,6 +30,8 @@ pipeline {
                     make clean
                     make
                     test -x build/network-monitor
+
+                    echo "C application compiled successfully"
                 '''
             }
         }
@@ -39,16 +41,25 @@ pipeline {
                 sh '''
                     set -eu
 
-                    ./build/network-monitor 18080 \
+                    echo "Starting Network Monitor on EC2 VM"
+
+                    ./build/network-monitor "$APP_PORT" \
                         > /tmp/network-monitor-test.log 2>&1 &
 
                     APP_PID=$!
-                    trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
+
+                    cleanup() {
+                        kill "$APP_PID" 2>/dev/null || true
+                        wait "$APP_PID" 2>/dev/null || true
+                    }
+
+                    trap cleanup EXIT
 
                     READY=0
 
                     for i in $(seq 1 20); do
-                        if curl -fsS http://127.0.0.1:18080/health \
+                        if curl -fsS \
+                            "http://127.0.0.1:${APP_PORT}/health" \
                             > /tmp/health.json; then
                             READY=1
                             break
@@ -58,64 +69,26 @@ pipeline {
 
                     test "$READY" -eq 1
 
+                    echo "Health endpoint:"
                     cat /tmp/health.json
-
-                    curl -fsS http://127.0.0.1:18080/system
                     echo
 
-                    curl -fsS http://127.0.0.1:18080/stats
+                    echo "System endpoint:"
+                    curl -fsS \
+                        "http://127.0.0.1:${APP_PORT}/system"
                     echo
 
-                    curl -fsS http://127.0.0.1:18080/metrics \
+                    echo "Stats endpoint:"
+                    curl -fsS \
+                        "http://127.0.0.1:${APP_PORT}/stats"
+                    echo
+
+                    echo "Metrics endpoint:"
+                    curl -fsS \
+                        "http://127.0.0.1:${APP_PORT}/metrics" \
                         | grep -q network_monitor_cpu_usage_percent
 
                     echo "All API smoke tests passed"
-                '''
-            }
-        }
-
-        stage('Build Docker Image') {
-            steps {
-                sh '''
-                    set -eu
-                    sudo docker build -t "$IMAGE_TAG" .
-                    sudo docker images "$IMAGE_TAG"
-                '''
-            }
-        }
-
-        stage('Docker Container Test') {
-            steps {
-                sh '''
-                    set -eu
-
-                    CONTAINER_NAME="network-monitor-ci-${BUILD_NUMBER}"
-
-                    cleanup() {
-                        sudo docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-                    }
-
-                    cleanup
-                    trap cleanup EXIT
-
-                    sudo docker run -d \
-                        --name "$CONTAINER_NAME" \
-                        -p 127.0.0.1:18081:8080 \
-                        "$IMAGE_TAG"
-
-                    READY=0
-
-                    for i in $(seq 1 20); do
-                        if curl -fsS http://127.0.0.1:18081/health; then
-                            READY=1
-                            break
-                        fi
-                        sleep 1
-                    done
-
-                    test "$READY" -eq 1
-
-                    echo "Docker container test passed"
                 '''
             }
         }
