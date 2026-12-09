@@ -10,6 +10,7 @@ pipeline {
     environment {
         APP_NAME = 'network-monitor'
         APP_PORT = '18080'
+        TEST_PORT = '18081'
         APP_PID_FILE = '/tmp/network-monitor.pid'
         APP_LOG = '/tmp/network-monitor.log'
     }
@@ -19,6 +20,7 @@ pipeline {
         stage('Checkout') {
             steps {
                 echo 'Checking out Network Monitor source'
+
                 checkout scm
             }
         }
@@ -29,8 +31,10 @@ pipeline {
 
                 sh '''
                     set -eu
+
                     make clean
                     make
+
                     test -x build/network-monitor
 
                     echo "C application compiled successfully"
@@ -43,7 +47,9 @@ pipeline {
                 sh '''
                     set -eu
 
-                    ./build/network-monitor 18081 \
+                    echo "Starting temporary application for API testing"
+
+                    ./build/network-monitor "$TEST_PORT" \
                         > /tmp/network-monitor-test.log 2>&1 &
 
                     APP_PID=$!
@@ -58,11 +64,14 @@ pipeline {
                     READY=0
 
                     for i in $(seq 1 20); do
-                        if curl -fsS http://127.0.0.1:18081/health \
+                        if curl -fsS \
+                            "http://127.0.0.1:${TEST_PORT}/health" \
                             > /tmp/health.json; then
+
                             READY=1
                             break
                         fi
+
                         sleep 1
                     done
 
@@ -73,15 +82,19 @@ pipeline {
                     echo
 
                     echo "System endpoint:"
-                    curl -fsS http://127.0.0.1:18081/system
+                    curl -fsS \
+                        "http://127.0.0.1:${TEST_PORT}/system"
                     echo
 
                     echo "Stats endpoint:"
-                    curl -fsS http://127.0.0.1:18081/stats
+                    curl -fsS \
+                        "http://127.0.0.1:${TEST_PORT}/stats"
                     echo
 
                     echo "Metrics endpoint:"
-                    curl -fsS http://127.0.0.1:18081/metrics \
+
+                    curl -fsS \
+                        "http://127.0.0.1:${TEST_PORT}/metrics" \
                         | grep -q network_monitor_cpu_usage_percent
 
                     echo "All API smoke tests passed"
@@ -96,12 +109,16 @@ pipeline {
 
                     echo "Starting Network Monitor application"
 
-                    # Stop the previous application instance, if present.
+                    # Stop previous application instance
                     if [ -f "$APP_PID_FILE" ]; then
+
                         OLD_PID=$(cat "$APP_PID_FILE")
 
                         if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-                            kill "$OLD_PID" 2>/dev/null || true
+
+                            echo "Stopping previous application PID: $OLD_PID"
+
+                            kill "$OLD_PID"
 
                             for i in $(seq 1 10); do
                                 kill -0 "$OLD_PID" 2>/dev/null || break
@@ -109,7 +126,7 @@ pipeline {
                             done
 
                             if kill -0 "$OLD_PID" 2>/dev/null; then
-                                echo "Previous process did not stop"
+                                echo "Previous application did not stop"
                                 exit 1
                             fi
                         fi
@@ -117,19 +134,21 @@ pipeline {
                         rm -f "$APP_PID_FILE"
                     fi
 
-                    # Start application in background.
+                    # Start application in background using nohup
                     nohup ./build/network-monitor "$APP_PORT" \
                         > "$APP_LOG" 2>&1 < /dev/null &
 
                     APP_PID=$!
+
                     echo "$APP_PID" > "$APP_PID_FILE"
 
                     echo "Application PID: $APP_PID"
 
-                    # Wait for application health endpoint.
+                    # Verify application process and health endpoint
                     READY=0
 
                     for i in $(seq 1 20); do
+
                         if ! kill -0 "$APP_PID" 2>/dev/null; then
                             echo "Application process exited unexpectedly"
                             cat "$APP_LOG"
@@ -138,6 +157,7 @@ pipeline {
 
                         if curl -fsS \
                             "http://127.0.0.1:${APP_PORT}/health"; then
+
                             READY=1
                             break
                         fi
@@ -152,10 +172,14 @@ pipeline {
                     fi
 
                     echo
-                    echo "Network Monitor is running successfully"
+                    echo "Network Monitor started successfully"
+
+                    echo "Application: $APP_NAME"
                     echo "PID: $APP_PID"
                     echo "Port: $APP_PORT"
-                    echo "Log: $APP_LOG"
+                    echo "Log file: $APP_LOG"
+
+                    echo "Application deployment verification passed"
                 '''
             }
         }
@@ -164,6 +188,7 @@ pipeline {
     post {
         success {
             echo 'NETWORK MONITOR CI PIPELINE SUCCESS'
+            echo 'Application is running in the background'
         }
 
         failure {
