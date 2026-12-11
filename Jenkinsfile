@@ -11,8 +11,6 @@ pipeline {
         APP_NAME = 'network-monitor'
         APP_PORT = '18080'
         TEST_PORT = '18081'
-        APP_PID_FILE = '/tmp/network-monitor.pid'
-        APP_LOG = '/tmp/network-monitor.log'
     }
 
     stages {
@@ -102,61 +100,41 @@ pipeline {
             }
         }
 
-        stage('Run Application') {
+        stage('Build Docker Image') {
             steps {
                 sh '''
                     set -eu
 
-                    echo "Starting Network Monitor application"
+                    docker build --tag "$APP_NAME:$BUILD_NUMBER" .
+                '''
+            }
+        }
 
-                    # Stop previous application instance
-                    if [ -f "$APP_PID_FILE" ]; then
+        stage('Run and Test in Docker') {
+            steps {
+                sh '''
+                    set -eu
 
-                        OLD_PID=$(cat "$APP_PID_FILE")
+                    CONTAINER_NAME="${APP_NAME}-${BUILD_NUMBER}"
 
-                        if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+                    docker run --detach \
+                        --name "$CONTAINER_NAME" \
+                        --publish "127.0.0.1:${APP_PORT}:8080" \
+                        "$APP_NAME:$BUILD_NUMBER"
 
-                            echo "Stopping previous application PID: $OLD_PID"
-
-                            kill "$OLD_PID"
-
-                            for i in $(seq 1 10); do
-                                kill -0 "$OLD_PID" 2>/dev/null || break
-                                sleep 1
-                            done
-
-                            if kill -0 "$OLD_PID" 2>/dev/null; then
-                                echo "Previous application did not stop"
-                                exit 1
-                            fi
-                        fi
-
-                        rm -f "$APP_PID_FILE"
-                    fi
-
-                    # Start application in background using nohup
-                    nohup ./build/network-monitor "$APP_PORT" \
-                        > "$APP_LOG" 2>&1 < /dev/null &
-
-                    APP_PID=$!
-
-                    echo "$APP_PID" > "$APP_PID_FILE"
-
-                    echo "Application PID: $APP_PID"
-
-                    # Verify application process and health endpoint
                     READY=0
 
                     for i in $(seq 1 20); do
 
-                        if ! kill -0 "$APP_PID" 2>/dev/null; then
-                            echo "Application process exited unexpectedly"
-                            cat "$APP_LOG"
+                        if [ "$(docker inspect --format='{{.State.Running}}' "$CONTAINER_NAME")" != "true" ]; then
+                            echo "Application container exited unexpectedly"
+                            docker logs "$CONTAINER_NAME"
                             exit 1
                         fi
 
                         if curl -fsS \
-                            "http://127.0.0.1:${APP_PORT}/health"; then
+                            "http://127.0.0.1:${APP_PORT}/health" \
+                            > /tmp/network-monitor-docker-health.json; then
 
                             READY=1
                             break
@@ -166,20 +144,29 @@ pipeline {
                     done
 
                     if [ "$READY" -ne 1 ]; then
-                        echo "Application failed to become healthy"
-                        cat "$APP_LOG"
+                        echo "Application container failed to become healthy"
+                        docker logs "$CONTAINER_NAME"
                         exit 1
                     fi
 
+                    echo "Health endpoint:"
+                    cat /tmp/network-monitor-docker-health.json
                     echo
-                    echo "Network Monitor started successfully"
 
-                    echo "Application: $APP_NAME"
-                    echo "PID: $APP_PID"
-                    echo "Port: $APP_PORT"
-                    echo "Log file: $APP_LOG"
+                    echo "System endpoint:"
+                    curl -fsS "http://127.0.0.1:${APP_PORT}/system"
+                    echo
 
-                    echo "Application deployment verification passed"
+                    echo "Stats endpoint:"
+                    curl -fsS "http://127.0.0.1:${APP_PORT}/stats"
+                    echo
+
+                    echo "Metrics endpoint:"
+                    curl -fsS "http://127.0.0.1:${APP_PORT}/metrics" \
+                        | grep -q network_monitor_cpu_usage_percent
+
+                    echo
+                    echo "Docker container API smoke tests passed"
                 '''
             }
         }
@@ -196,6 +183,9 @@ pipeline {
         }
 
         always {
+            sh '''
+                docker rm --force "${APP_NAME}-${BUILD_NUMBER}" >/dev/null 2>&1 || true
+            '''
             echo 'Pipeline execution completed'
         }
     }
